@@ -435,6 +435,12 @@ public class Character extends AbstractCharacterObject {
     private boolean blockCashShop = false;
     private boolean allowExpGain = true;
     private byte pendantExp = 0, doorSlot = -1;
+    private long pendantAccMs = 0;         // 精灵吊坠累计在线毫秒(持久化到 extend_value,换线/商城不清空)
+    private long pendantLastTick = 0;      // 精灵吊坠上次结算毫秒时间戳
+    private static final long PENDANT_STEP_MS = 900000L;                       // 精灵吊坠每级递增时长(15分钟)
+    private static final String PENDANT_ACC_KEY = "pendant_spirit_acc_ms";     // 精灵吊坠累计在线时长在 extend_value 中的键
+    private static final String PENDANT_TRANSITION_KEY = "pendant_spirit_transition";  // 换线/商城过渡时间戳(毫秒;0/无=无过渡)
+    private static final long PENDANT_TRANSITION_TIMEOUT_MS = 30000L;                   // 过渡标记有效期(30秒):换线/商城重连(秒级)有效,退出重登自动失效
     private final List<Integer> trockmaps = new ArrayList<>();
     private final List<Integer> viptrockmaps = new ArrayList<>();
     @Getter
@@ -681,6 +687,13 @@ public class Character extends AbstractCharacterObject {
 
     public void setSessionTransitionState() {
         client.setCharacterOnSessionTransitionState(this.getId());
+        //精灵吊坠:换线/商城过渡,结算当前在线增量并打上过渡时间戳,重连登录(30秒内)保留累计时长
+        if (pendantExp > 0) {
+            pendantAccMs += Math.max(0, System.currentTimeMillis() - pendantLastTick);
+            pendantLastTick = System.currentTimeMillis();
+            savePendantAccMs(pendantAccMs);
+            savePendantTransitionTime(System.currentTimeMillis());
+        }
     }
 
     public void setCS(boolean cs) {
@@ -9458,16 +9471,30 @@ public class Character extends AbstractCharacterObject {
     }
 
     private void equipPendantOfSpirit() {   //精灵吊坠装备时长经验计算
+        // 读取持久化的累计在线时长;仅换线/商城重连(过渡时间戳在有效期内)才保留,退出重登/异常残留(超时)一律重新累计
+        pendantAccMs = getPendantAccMs();
+        long transitionTime = getPendantTransitionTime();
+        savePendantTransitionTime(0);   // 一次性标记,读取后即清除
+        boolean keepAcc = transitionTime > 0 && (System.currentTimeMillis() - transitionTime) < PENDANT_TRANSITION_TIMEOUT_MS;
+        if (!keepAcc) {
+            pendantAccMs = 0;
+            savePendantAccMs(0);
+        }
+        pendantLastTick = System.currentTimeMillis();
+        pendantExp = (byte) Math.min(pendantAccMs / PENDANT_STEP_MS + 1, 3);
+        message(I18nUtil.getMessage("Character.equipPendantOfSpirit.message0", pendantExp * 10));
         if (pendantOfSpirit == null) {
             pendantOfSpirit = TimerManager.getInstance().register(() -> {
-                if (pendantExp < 3) {
-                    pendantExp++;
-                    //用于准确提示装备1小时内还是装备经过几小时
-                    message(I18nUtil.getMessage(pendantExp <= 2 ? "Character.equipPendantOfSpirit.message1" : "Character.equipPendantOfSpirit.message2", pendantExp == 3 ? 2 : pendantExp, pendantExp * 10));
-                } else {
+                pendantAccMs += PENDANT_STEP_MS;
+                pendantLastTick = System.currentTimeMillis();
+                savePendantAccMs(pendantAccMs);
+                pendantExp = (byte) Math.min(pendantAccMs / PENDANT_STEP_MS + 1, 3);
+                //用于准确提示装备经过多少分钟后经验加成提升
+                message(I18nUtil.getMessage("Character.equipPendantOfSpirit.message2", (pendantExp - 1) * 15, pendantExp * 10));
+                if (pendantExp >= 3) {
                     pendantOfSpirit.cancel(false);
                 }
-            }, 3600000); //1 hour
+            }, PENDANT_STEP_MS, PENDANT_STEP_MS); //首次延迟15分钟(两参 register 初始延迟为0会立即触发),之后每15分钟
         }
     }
 
@@ -9477,6 +9504,41 @@ public class Character extends AbstractCharacterObject {
             pendantOfSpirit = null;
         }
         pendantExp = 0;
+        pendantAccMs = 0;
+        pendantLastTick = 0;
+        savePendantAccMs(0);    // 卸下吊坠清空累计,下次装备重新开始
+    }
+
+    private long getPendantAccMs() {
+        ExtendValueDO ev = ExtendUtil.getExtendValue(String.valueOf(getId()), ExtendType.CHARACTER_EXTEND.getType(), PENDANT_ACC_KEY);
+        if (ev == null || ev.getExtendValue() == null) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(ev.getExtendValue());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    private void savePendantAccMs(long accMs) {
+        ExtendUtil.saveOrUpdateExtendValue(String.valueOf(getId()), ExtendType.CHARACTER_EXTEND.getType(), PENDANT_ACC_KEY, String.valueOf(accMs));
+    }
+
+    private long getPendantTransitionTime() {
+        ExtendValueDO ev = ExtendUtil.getExtendValue(String.valueOf(getId()), ExtendType.CHARACTER_EXTEND.getType(), PENDANT_TRANSITION_KEY);
+        if (ev == null || ev.getExtendValue() == null) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(ev.getExtendValue());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    private void savePendantTransitionTime(long timeMs) {
+        ExtendUtil.saveOrUpdateExtendValue(String.valueOf(getId()), ExtendType.CHARACTER_EXTEND.getType(), PENDANT_TRANSITION_KEY, String.valueOf(timeMs));
     }
 
     private Collection<Item> getUpgradeableEquipList() {
@@ -9612,6 +9674,12 @@ public class Character extends AbstractCharacterObject {
             pendantOfSpirit.cancel(true);
         }
         pendantOfSpirit = null;
+        //精灵吊坠:正常退出/掉线(非换线过渡)时清空累计,配合登录时的过渡时间戳判断,保证退出重登重新累计
+        if (pendantExp > 0 || pendantAccMs > 0) {
+            pendantAccMs = 0;
+            pendantLastTick = 0;
+            savePendantAccMs(0);
+        }
 
         clearCpqTimer();
 
