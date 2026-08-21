@@ -29,6 +29,7 @@ import org.gms.client.BuddyList.BuddyAddResult;
 import org.gms.client.BuddyList.BuddyOperation;
 import org.gms.client.BuddylistEntry;
 import org.gms.client.Character;
+import org.gms.client.BotClient;
 import org.gms.client.Family;
 import org.gms.config.GameConfig;
 import org.gms.config.GameConfig;
@@ -642,7 +643,13 @@ public class World {
 
     public int getWorldCapacityStatus() {
         int worldCap = getChannelsSize() * GameConfig.getServerInt("channel_capacity");
-        int num = players.getSize();
+        // SoloMapling：bot 不计入世界容量，否则几百个 bot 会把世界占满，真实玩家被拒（"人数已满"）
+		int num = 0;
+		for (Character chr : players.getAllCharacters()) {
+			if (!(chr.getClient() instanceof BotClient)) {
+				num++;
+			}
+		}
 
         int status;
         if (num >= worldCap) {
