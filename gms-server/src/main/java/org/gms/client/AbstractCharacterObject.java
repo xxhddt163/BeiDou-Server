@@ -494,16 +494,19 @@ public abstract class AbstractCharacterObject extends AbstractAnimatedMapObject 
         }
     }
 
-    public void addHP(int delta) {
-        effLock.lock();
-        statWlock.lock();
-        try {
-            updateHp(hp + delta);
-        } finally {
-            statWlock.unlock();
-            effLock.unlock();
-        }
-    }
+	public void addHP(int delta) {
+
+		if (delta < 0 && this instanceof Character) {
+
+			Character chr = (Character)this;
+
+			if (chr.getClient() instanceof BotClient) {
+				return;
+			}
+		}
+
+		updateHp(hp + delta);
+	}
 
     public void addMP(int delta) {
         effLock.lock();
@@ -516,16 +519,30 @@ public abstract class AbstractCharacterObject extends AbstractAnimatedMapObject 
         }
     }
 
-    public void addMPHP(int hpDelta, int mpDelta) {
-        effLock.lock();
-        statWlock.lock();
-        try {
-            updateHpMp(hp + hpDelta, mp + mpDelta);
-        } finally {
-            statWlock.unlock();
-            effLock.unlock();
-        }
-    }
+	public void addMPHP(int hpDelta, int mpDelta) {
+
+		// Bot免疫怪物伤害
+		// 只屏蔽负HP变化
+		// 正数回血(牧师治疗、药水、恢复)仍然正常
+		if (hpDelta < 0 && this instanceof Character) {
+
+			Character chr = (Character) this;
+
+			if (chr.getClient() instanceof BotClient) {
+				return;
+			}
+		}
+
+		effLock.lock();
+		statWlock.lock();
+
+		try {
+			updateHpMp(hp + hpDelta, mp + mpDelta);
+		} finally {
+			statWlock.unlock();
+			effLock.unlock();
+		}
+	}
 
     protected void addMaxMPMaxHP(int hpdelta, int mpdelta, boolean silent) {
         effLock.lock();
