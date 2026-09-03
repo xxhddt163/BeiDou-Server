@@ -71,6 +71,9 @@ public final class GeneralChatHandler extends AbstractPacketHandler {
                 chr.getMap().broadcastGMMessage(PacketCreator.getChatText(chr.getId(), s, chr.getWhiteChat(), show));
                 ChatLogger.log(c, "GM General", s);
             }
+            if (!HostHooks.isArtificial(chr)) {
+                HostHooks.publish(new CharacterChatEvent(chr, s));
+            }
 
             chr.getAutoBanManager().spam(7);
         }
